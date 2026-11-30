@@ -1,0 +1,23 @@
+{
+  "name": "create-v-blueprint",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Open-source INCOSE Systems Engineering & V-Model CLI, GtWR v4 linter, RVTM traceability engine, and multi-agent skills installer",
+  "license": "MIT",
+  "bin": {
+    "create-v-blueprint": "./bin/cli.mjs",
+    "v-blueprint": "./bin/cli.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "skills/",
+    "templates/"
+  ]
+}

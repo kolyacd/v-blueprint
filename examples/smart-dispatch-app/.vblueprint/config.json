@@ -1,0 +1,11 @@
+{
+  "project": "PulseOps",
+  "tailoring": "standard",
+  "version": "1.0.0",
+  "standards": [
+    "INCOSE-SEH-5E",
+    "ISO-IEC-IEEE-15288-2023",
+    "INCOSE-GtWR-v4",
+    "NASA-SP-2011-6128"
+  ]
+}

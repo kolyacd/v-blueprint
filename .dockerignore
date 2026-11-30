@@ -1,0 +1,7 @@
+node_modules
+.git
+.pnpm-store
+.DS_Store
+website/dist
+coverage
+*.log

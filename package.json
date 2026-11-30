@@ -1,0 +1,14 @@
+{
+  "name": "v-blueprint-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Open-source INCOSE Systems Engineering & V-Model framework for AI-assisted software development",
+  "license": "MIT",
+  "scripts": {
+    "dev:web": "pnpm --filter @v-blueprint/website dev",
+    "build:web": "pnpm --filter @v-blueprint/website build",
+    "test:cli": "node --test packages/create-v-blueprint/test/*.test.mjs",
+    "verify:example": "node packages/create-v-blueprint/bin/cli.mjs status --dir examples/smart-dispatch-app && node packages/create-v-blueprint/bin/cli.mjs lint --dir examples/smart-dispatch-app && node packages/create-v-blueprint/bin/cli.mjs trace --dir examples/smart-dispatch-app && node packages/create-v-blueprint/bin/cli.mjs gate --dir examples/smart-dispatch-app",
+    "test": "pnpm run test:cli && pnpm run verify:example"
+  }
+}
