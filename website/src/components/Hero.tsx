@@ -8,9 +8,9 @@ interface HeroProps {
 }
 
 const INSTALL_CMDS = [
-  { id: 'npx', label: 'npx', cmd: 'npx create-v-blueprint@latest init' },
-  { id: 'pnpm', label: 'pnpm', cmd: 'pnpm dlx create-v-blueprint@latest init' },
-  { id: 'local', label: 'local CLI', cmd: 'v-blueprint init --tools antigravity,claude --yes' },
+  { id: 'npx', label: 'npx (GitHub)', cmd: 'npx github:kolyacd/v-blueprint init' },
+  { id: 'adopt', label: 'Reverse-V Legacy', cmd: 'npx github:kolyacd/v-blueprint adopt --dir . --write' },
+  { id: 'global', label: 'npm global', cmd: 'npm i -g github:kolyacd/v-blueprint' },
 ];
 
 export function Hero({ lang, onNavigate }: HeroProps) {

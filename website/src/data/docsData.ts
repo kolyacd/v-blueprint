@@ -72,10 +72,11 @@ export const DOC_PAGES: DocPage[] = [
         },
         code: {
           filename: 'terminal',
-          content: `# Install .vblueprint/ and adapters interactively
-npx create-v-blueprint@latest init
+          content: `# Install .vblueprint/ and adapters directly from GitHub
+npx github:kolyacd/v-blueprint init --tools antigravity,claude --yes
 
-# Non-interactive setup for Antigravity + Claude Code
+# Or install the CLI globally once
+npm i -g github:kolyacd/v-blueprint
 v-blueprint init --tools antigravity,claude --tailoring standard --yes
 
 # Verify workspace health immediately
@@ -432,7 +433,7 @@ statement: "When a valid IncidentPayload arrives, the IntakeAPI shall return HTT
         code: {
           filename: 'terminal',
           content: `# 1. Audit what the legacy app does today vs. original purpose
-v-blueprint adopt --dir . --intent "Auth, recurring Stripe billing, CSV SLA audit" --write
+npx github:kolyacd/v-blueprint adopt --dir . --intent "Auth, recurring Stripe billing, CSV SLA audit" --write
 
 # 2. Inspect generated report at .vblueprint/08-governance/reverse-gap-report.md
 # 3. Close missing goals & blind spots incrementally via /v-adopt -> /v-gap -> /v-verify`,

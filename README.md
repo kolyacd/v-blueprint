@@ -31,12 +31,15 @@ V-Blueprint translates the engineering discipline used in aerospace, NASA, and h
 
 ## Quickstart
 
-Initialize `.vblueprint/` and multi-tool agent skills inside any project:
+Initialize `.vblueprint/` and multi-tool agent skills inside any project directly from GitHub:
 
 ```bash
-npx create-v-blueprint@latest init
-# or locally from this monorepo:
-node packages/create-v-blueprint/bin/cli.mjs init --tools claude,antigravity,codex,copilot,opencode --yes
+# Run immediately anywhere via npx (no npm registry account required)
+npx github:kolyacd/v-blueprint init --tools claude,antigravity,codex,copilot,opencode --yes
+
+# Or install globally once
+npm i -g github:kolyacd/v-blueprint
+v-blueprint init
 ```
 
 Supported AI coding assistants:
@@ -51,7 +54,7 @@ Supported AI coding assistants:
 Working on an older application that drifted from its original purpose or lacks tests? Run `adopt` to walk the V-Model bottom-up:
 
 ```bash
-v-blueprint adopt --dir . --intent "Authenticate users, charge Stripe billing, export CSV SLA audit" --write
+npx github:kolyacd/v-blueprint adopt --dir . --intent "Authenticate users, charge Stripe billing, export CSV SLA audit" --write
 ```
 
 It generates `.vblueprint/08-governance/reverse-gap-report.md` detailing:
