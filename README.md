@@ -63,6 +63,8 @@ It generates `.vblueprint/08-governance/reverse-gap-report.md` detailing:
 3. **Blind Spots & Monolith Hotspots**: untested subsystems and non-atomic files (`> 300 LOC`).
 4. **Remediation Path (`/v-gap`)**: exact `SYS-*`, `ELM-*`, and `VCS-*` steps to close the gap safely.
 
+The scan skips dependency and tool folders (`node_modules`, `.venv`, any folder holding a `pyvenv.cfg`, folders named in the root `.gitignore`, ...), generated files and files over 1 MB, and the report lists what it left out under **Excluded from analysis**. Tune the boundary with `--exclude "dir1,dir2"` or scan everything with `--include-ignored`. Intent lines are tagged `[KEYWORD EVIDENCE]` because they are a keyword-overlap heuristic, not proof. If a `.vblueprint/` baseline already exists, the report adds its counts plus `[FAILED VERIFICATION]`, `[UNVERIFIED]` and `[UNVALIDATED]` items for `/v-gap`; the folder-based `ARC-00N` buckets are provisional and are not the baseline's `ARC-*` IDs.
+
 ## Core Workflow Skills (13)
 
 | Phase | Slash Command | Process / Artifact | Gate / Question Answered |
