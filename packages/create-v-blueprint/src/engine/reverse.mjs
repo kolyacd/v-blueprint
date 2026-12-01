@@ -46,7 +46,22 @@ const IGNORED_DIRS = new Set([
   '.parcel-cache',
   '.hg',
   '.svn',
+  // AI agent and editor tooling: configuration, not product architecture
+  '.claude',
+  '.agents',
+  '.agent',
+  '.omc',
+  '.superpowers',
+  '.cursor',
+  '.codex',
+  '.gemini',
+  '.atl',
 ]);
+
+// Framework-generated or runtime paths that hold source-like files but are not
+// part of the as-built design (compiled Blade views, framework cache, built assets).
+// Scoped to Composer projects so a plain `storage/` folder elsewhere is never hidden.
+const PHP_GENERATED_PATHS = ['storage', 'bootstrap/cache', 'public/build', 'public/vendor', 'public/hot', 'vendor'];
 
 // Never reported as "excluded": the VCS dir and the workspace itself are not part of the scan by design.
 const SILENT_DIRS = new Set(['.git', '.vblueprint']);
@@ -110,7 +125,8 @@ function isTestFile(relPath) {
     base === 'conftest.py' ||
     /_test\.[a-z]+$/.test(base) ||
     /_spec\.rb$/.test(base) ||
-    /[a-z0-9]Tests?\.(?:java|cs|kt)$/.test(baseOriginal)
+    /[a-z0-9]Tests?\.(?:java|cs|kt)$/.test(baseOriginal) ||
+    /[A-Za-z0-9]Tests?\.php$/.test(baseOriginal)
   );
 }
 
@@ -164,6 +180,9 @@ function normalizeExclude(list) {
 function walkFiles(rootDir, options = {}) {
   const gitignore = options.includeIgnored ? { names: new Set(), anchored: new Set() } : parseGitignore(rootDir);
   const exclude = normalizeExclude(options.exclude);
+  const isComposer = fs.existsSync(path.join(rootDir, 'composer.json'));
+  const isPhpGeneratedPath = (rel) =>
+    isComposer && PHP_GENERATED_PATHS.some((p) => rel === p || rel.startsWith(`${p}/`));
   const skippedDirs = [];
   const files = [];
 
@@ -179,8 +198,9 @@ function walkFiles(rootDir, options = {}) {
         let reason = null;
         if (exclude.has(entry.name) || exclude.has(rel)) reason = 'exclude';
         else if (!options.includeIgnored) {
-          if (IGNORED_DIRS.has(entry.name) || entry.name.endsWith('.egg-info')) reason = 'builtin';
-          else if (fs.existsSync(path.join(fullPath, 'pyvenv.cfg'))) reason = 'virtualenv';
+          if (IGNORED_DIRS.has(entry.name) || entry.name.endsWith('.egg-info') || isPhpGeneratedPath(rel)) {
+            reason = 'builtin';
+          } else if (fs.existsSync(path.join(fullPath, 'pyvenv.cfg'))) reason = 'virtualenv';
           else if (gitignore.names.has(entry.name) || gitignore.anchored.has(rel)) reason = 'gitignore';
         }
         if (reason) {
@@ -189,9 +209,11 @@ function walkFiles(rootDir, options = {}) {
         }
         visit(fullPath);
       } else if (entry.isFile()) {
+        const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (!options.includeIgnored && (isPhpGeneratedPath(rel) || gitignore.anchored.has(rel))) continue;
         files.push({
           fullPath,
-          relPath: path.relative(rootDir, fullPath).replace(/\\/g, '/'),
+          relPath: rel,
         });
       }
     }
@@ -258,6 +280,7 @@ function detectStack(projectDir, allRelPaths) {
       if (deps.react) stack.push('React');
       if (deps.next) stack.push('Next.js');
       if (deps.vite) stack.push('Vite');
+      if (deps['@inertiajs/react'] || deps['@inertiajs/vue3'] || deps['@inertiajs/svelte']) stack.push('Inertia');
       if (deps.express || deps.fastify || deps.hono) stack.push('HTTP API');
       if (deps.prisma || deps.drizzle || deps.pg || deps.mongoose || deps.sqlite3) stack.push('Database');
       if (pkg.bin) stack.push('CLI');
@@ -265,7 +288,38 @@ function detectStack(projectDir, allRelPaths) {
       // Ignore malformed package.json
     }
   }
-  if (relSet.has('composer.json')) stack.push('PHP / Composer');
+  if (relSet.has('composer.json')) {
+    stack.push('PHP / Composer');
+    try {
+      const composer = JSON.parse(fs.readFileSync(path.join(projectDir, 'composer.json'), 'utf8'));
+      const deps = { ...composer.require, ...composer['require-dev'] };
+      dependencies.push(...Object.keys(deps));
+      if (deps['laravel/framework']) stack.push('Laravel', 'HTTP API');
+      if (deps['symfony/framework-bundle']) stack.push('Symfony', 'HTTP API');
+      if (deps['inertiajs/inertia-laravel']) stack.push('Inertia');
+      if (deps['livewire/livewire']) stack.push('Livewire');
+      if (deps['pestphp/pest']) stack.push('Pest');
+      else if (deps['phpunit/phpunit']) stack.push('PHPUnit');
+      if (deps['laravel/horizon']) stack.push('Queues (Horizon)');
+      if (deps['laravel/reverb'] || deps['pusher/pusher-php-server']) stack.push('WebSockets');
+    } catch {
+      // Ignore malformed composer.json
+    }
+  }
+  const phpunitConfig = ['phpunit.xml', 'phpunit.xml.dist'].find((p) => relSet.has(p));
+  if (phpunitConfig) {
+    try {
+      const xml = fs.readFileSync(path.join(projectDir, phpunitConfig), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+      const driver = xml.match(/name="DB_CONNECTION"\s+value="([^"]+)"/);
+      if (driver) {
+        const names = { pgsql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', sqlite: 'SQLite', sqlsrv: 'SQL Server' };
+        // phpunit.xml declares the test database, which can differ from production.
+        stack.push(`${names[driver[1]] || 'Database'} (test DB)`);
+      }
+    } catch {
+      // Ignore unreadable phpunit config
+    }
+  }
   if (relSet.has('pyproject.toml') || relSet.has('requirements.txt')) stack.push('Python');
   if (relSet.has('go.mod')) stack.push('Go');
   if (relSet.has('Cargo.toml')) stack.push('Rust');
@@ -287,6 +341,8 @@ function detectStack(projectDir, allRelPaths) {
   };
 }
 
+const ROUTE_VERBS = 'get|post|put|patch|delete|any|match|resource|apiResource';
+
 function scanInterfaces(sourceFiles) {
   const interfaces = [];
   let seq = 1;
@@ -306,33 +362,118 @@ function scanInterfaces(sourceFiles) {
     seq += 1;
   };
 
+  const eloquentModels = [];
+  const queuedJobs = [];
+  // Per-file data access and outbound calls are grouped per subsystem so a large
+  // codebase does not exhaust the interface budget on one kind of boundary.
+  const persistenceBySubsystem = new Map();
+  const outboundBySubsystem = new Map();
+  const group = (map, file) => {
+    if (!map.has(file.subsystem)) map.set(file.subsystem, []);
+    map.get(file.subsystem).push(file.relPath);
+  };
+
   for (const file of sourceFiles) {
     const content = file.content;
+    const isRouteFile = file.ext === '.php' && file.relPath.startsWith('routes/');
 
-    // Express / Hono / Fastify / Laravel routes
-    const routeRegex = /\b(?:app|router|Route)\.(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]/g;
+    // Express / Hono / Fastify (`app.get`) and Laravel (`Route::get`, `Route::resource`)
+    // In front-end components `router.get()` is client navigation (Inertia, Vue Router), not a server route.
+    const isClientComponent =
+      ['.tsx', '.jsx', '.vue', '.svelte'].includes(file.ext) || file.relPath.startsWith('resources/');
+    const routeObjects = isClientComponent ? 'app|Route' : 'app|router|Route';
+    const routeRegex = new RegExp(`\\b(?:${routeObjects})(?:\\.|::)(${ROUTE_VERBS})\\s*\\(\\s*['"\`]([^'"\`]+)['"\`]`, 'g');
+    const routes = [];
     let match;
     while ((match = routeRegex.exec(content)) !== null) {
-      addIfc('HTTP Route', file.subsystem, 'External Client', `${match[1].toUpperCase()} ${match[2]} (${file.relPath})`);
+      routes.push(`${match[1].toUpperCase()} ${match[2]}`);
+    }
+    if (isRouteFile && routes.length > 0) {
+      // A Laravel route file is one boundary; listing hundreds of routes would crowd out every other interface.
+      const sample = routes.slice(0, 3).join(', ');
+      addIfc('HTTP Routes', file.subsystem, 'External Client', `${routes.length} routes in ${file.relPath} (e.g. ${sample})`);
+    } else {
+      for (const route of routes) {
+        addIfc('HTTP Route', file.subsystem, 'External Client', `${route} (${file.relPath})`);
+      }
     }
 
-    // External HTTP client calls
-    if (/\bfetch\s*\(|axios\./.test(content)) {
-      addIfc('Outbound HTTP', file.subsystem, 'External API', `HTTP client call in ${file.relPath}`);
+    if (/\bBroadcast::channel\s*\(/.test(content)) {
+      const count = (content.match(/\bBroadcast::channel\s*\(/g) || []).length;
+      addIfc('WebSocket Channels', file.subsystem, 'External Client', `${count} broadcast channel(s) in ${file.relPath}`);
+    }
+
+    // External HTTP client calls (JS fetch/axios, Laravel Http facade, Guzzle)
+    const phpOutbound =
+      file.ext === '.php' &&
+      (/\bHttp::/.test(content) || (/GuzzleHttp\\Client/.test(content) && /\bnew\s+(?:\\?GuzzleHttp\\)?Client\s*\(/.test(content)));
+    if (/\bfetch\s*\(|axios\./.test(content) || phpOutbound) {
+      group(outboundBySubsystem, file);
     }
 
     // Persistence boundaries
-    if (/\b(?:prisma\.|mongoose\.|createPool|new Database|sqlite|pg\.Pool)\b/i.test(content)) {
-      addIfc('Persistence Boundary', file.subsystem, 'Database', `Data access in ${file.relPath}`);
+    const isMigration = /(^|\/)migrations?\//.test(file.relPath);
+    if (!isMigration && /\b(?:prisma\.|mongoose\.|createPool|new Database|sqlite|pg\.Pool)\b|\bDB::/i.test(content)) {
+      group(persistenceBySubsystem, file);
+    }
+    if (file.ext === '.php' && /\bextends\s+(?:Model|Authenticatable|Pivot)\b/.test(content)) {
+      eloquentModels.push(file);
+    }
+    if (file.ext === '.php' && /\bimplements\s+[^{]*\bShouldQueue\b/.test(content)) {
+      queuedJobs.push(file);
     }
 
     // CLI / HTTP server listener
-    if (/\.listen\s*\(|process\.argv/.test(content)) {
+    if (!isClientComponent && /\.listen\s*\(|process\.argv/.test(content)) {
       addIfc('Runtime Entrypoint', 'Host Runtime', file.subsystem, `Process/port entrypoint in ${file.relPath}`);
     }
   }
 
+  const describe = (paths) =>
+    paths.length === 1 ? paths[0] : `${paths.length} files, e.g. ${paths.slice(0, 3).join(', ')}`;
+  for (const [subsystem, paths] of persistenceBySubsystem) {
+    addIfc('Persistence Boundary', subsystem, 'Database', `Data access in ${describe(paths)}`);
+  }
+  for (const [subsystem, paths] of outboundBySubsystem) {
+    addIfc('Outbound HTTP', subsystem, 'External API', `HTTP client call in ${describe(paths)}`);
+  }
+  if (eloquentModels.length > 0) {
+    addIfc(
+      'Persistence Boundary',
+      eloquentModels[0].subsystem,
+      'Database',
+      `${eloquentModels.length} Eloquent model(s), e.g. ${eloquentModels.slice(0, 3).map((f) => f.relPath).join(', ')}`,
+    );
+  }
+  if (queuedJobs.length > 0) {
+    addIfc(
+      'Async Queue',
+      queuedJobs[0].subsystem,
+      'Queue Worker',
+      `${queuedJobs.length} queued job/listener class(es), e.g. ${queuedJobs.slice(0, 3).map((f) => f.relPath).join(', ')}`,
+    );
+  }
+
   return interfaces.slice(0, 40);
+}
+
+// `$this->get()` (PHPUnit), bare `get()` (Pest functional API), `actingAs()` and browser `visit()`.
+const HTTP_TEST_CALL = /\$this->(?:get|post|put|patch|delete)(?:Json)?\s*\(|^\s*(?:get|post|put|patch|delete)(?:Json)?\s*\(|\bactingAs\s*\(|\bvisit\s*\(/m;
+
+/**
+ * PHP test files name what they cover through `use App\\...;` imports. Resolve those
+ * through PSR-4 (`App\\` -> `app/`) to the subsystems they exercise.
+ */
+function phpCoveredSubsystems(testFile, codeFilesByPath) {
+  const covered = new Set();
+  const useRegex = /^\s*use\s+App\\([A-Za-z0-9_\\]+)\s*;/gm;
+  let match;
+  while ((match = useRegex.exec(testFile.content)) !== null) {
+    const candidate = `app/${match[1].replace(/\\/g, '/')}.php`;
+    const target = codeFilesByPath.get(candidate);
+    if (target) covered.add(target.subsystem);
+  }
+  return covered;
 }
 
 function splitIntentClauses(rawIntent, readmeBody) {
@@ -395,7 +536,7 @@ function comparableName(relPath, { isTest }) {
       .replace(/\.(?:test|spec)$/i, '')
       .replace(/^test_/i, '')
       .replace(/_(?:test|spec)s?$/i, '')
-      .replace(/(?<=[a-z0-9])Tests?$/, '');
+      .replace(/(?<=[A-Za-z0-9])Tests?$/, '');
   }
   return name.toLowerCase().replace(/[_-]/g, '');
 }
@@ -642,9 +783,11 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
   }
 
   // Attribute each test file at most once per subsystem, by (a) co-location in the same
-  // subsystem, (b) normalised basename match, (c) an import/require that references the subsystem.
+  // subsystem, (b) normalised basename match, (c) PHP PSR-4 imports or HTTP feature calls,
+  // or (d) an import/require that references the subsystem.
   const buckets = [...subsystemMap.values()];
   const matchers = new Map(buckets.map((b) => [b.key, bucketReferenceMatcher(b)]));
+  const codeFilesByPath = new Map(codeFiles.map((f) => [f.relPath, f]));
   const codeNames = new Map(
     buckets.map((b) => [
       b.key,
@@ -658,11 +801,18 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
   for (const tf of testFiles) {
     const testName = comparableName(tf.relPath, { isTest: true });
     const refs = extractReferences(tf);
+    const phpCovered = tf.ext === '.php' ? phpCoveredSubsystems(tf, codeFilesByPath) : new Set();
+    if (tf.ext === '.php' && HTTP_TEST_CALL.test(tf.content)) {
+      // Laravel feature tests drive controllers through the router without importing them.
+      phpCovered.add('routes');
+      phpCovered.add('app/Http');
+    }
     for (const bucket of buckets) {
       const colocated = tf.subsystem === bucket.key;
       const nameMatch = testName && !GENERIC_NAMES.has(testName) && codeNames.get(bucket.key).has(testName);
-      const refMatch = !colocated && !nameMatch && refs.some((segs) => matchers.get(bucket.key)(segs));
-      if (colocated || nameMatch || refMatch) bucket.testsCount += 1;
+      const phpMatch = phpCovered.has(bucket.key);
+      const refMatch = !colocated && !nameMatch && !phpMatch && refs.some((segs) => matchers.get(bucket.key)(segs));
+      if (colocated || nameMatch || phpMatch || refMatch) bucket.testsCount += 1;
     }
   }
 
