@@ -65,6 +65,21 @@ It generates `.vblueprint/08-governance/reverse-gap-report.md` detailing:
 
 The scan skips dependency and tool folders (`node_modules`, `.venv`, any folder holding a `pyvenv.cfg`, folders named in the root `.gitignore`, ...), generated files and files over 1 MB, and the report lists what it left out under **Excluded from analysis**. Tune the boundary with `--exclude "dir1,dir2"` or scan everything with `--include-ignored`. Intent lines are tagged `[KEYWORD EVIDENCE]` because they are a keyword-overlap heuristic, not proof. If a `.vblueprint/` baseline already exists, the report adds its counts plus `[FAILED VERIFICATION]`, `[UNVERIFIED]` and `[UNVALIDATED]` items for `/v-gap`; the folder-based `ARC-00N` buckets are provisional and are not the baseline's `ARC-*` IDs.
 
+### Adopting an existing Laravel + Inertia app
+
+Run both commands from the app root. `init` detects an existing codebase (10 or more non-test source files) and prints brownfield next steps instead of the greenfield `/v-concept` path; with `--json` it also reports `brownfield` and `detectedStack`.
+
+```bash
+npx github:kolyacd/v-blueprint init --tools claude --yes
+npx github:kolyacd/v-blueprint adopt --dir . --intent "<original purpose>" --write
+```
+
+Then run `/v-adopt` and `/v-gap` in your AI assistant.
+
+- **Detected stack**: Laravel, Symfony, Inertia, Livewire, Pest or PHPUnit, Horizon, and Reverb/Pusher WebSockets from `composer.json` (`require` and `require-dev`), test DB from `phpunit.xml`, plus React, Inertia React/Vue, and Tailwind CSS from `package.json`.
+- **Ignored**: `bootstrap/cache`, `bootstrap/ssr`, `storage`, `public/build`, `public/vendor`, `public/hot`, and `vendor` in Composer projects, AI/editor tooling folders (`.claude`, `.agents`, `.cursor`, ...), plus plain directory entries from the root `.gitignore` (unless negated with `!`).
+- **Tests & interfaces**: `*Test.php` files and anything under a test folder (`tests/`, `test/`, `spec/`, `__tests__/`) are tests, never subsystems. Tests are attributed by class stem, PSR-4 `use App\...` imports, HTTP feature calls (`$this->get()`, Pest `get()`, `actingAs()`, `visit()`), or folder convention (`tests/Unit/Services/*` -> `app/Services`; `Api`, `Controllers`, `Requests`, `Middleware` -> `app/Http`). Laravel routes, broadcast channels, Eloquent models, queued jobs, and outbound HTTP calls are reported as `IFC-*` interfaces.
+
 ## Core Workflow Skills (13)
 
 | Phase | Slash Command | Process / Artifact | Gate / Question Answered |

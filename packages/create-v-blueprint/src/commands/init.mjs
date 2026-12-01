@@ -1,6 +1,22 @@
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { detectBrownfield } from '../engine/reverse.mjs';
 import { installBlueprintWorkspace, SUPPORTED_TOOLS } from '../adapters/installer.mjs';
+
+function printGreenfieldNextSteps() {
+  console.log('\nNext steps:');
+  console.log('  1. Open your AI coding assistant and run /v-concept to frame the idea & boundary.');
+  console.log('  2. Check requirements quality anytime with: v-blueprint lint --dir .');
+  console.log('  3. Audit RVTM traceability & stage gates with: v-blueprint trace --dir . && v-blueprint gate --dir .\n');
+}
+
+function printBrownfieldNextSteps(existing) {
+  console.log(`\nExisting codebase detected (${existing.sourceFilesCount} source files; ${existing.detectedStack.join(', ') || 'stack unknown'}).`);
+  console.log('Next steps:');
+  console.log('  1. Map what the code does today: v-blueprint adopt --dir . --intent "<original purpose>" --write');
+  console.log('  2. In your AI coding assistant run /v-adopt, then /v-gap to turn the gaps into SYS-*, ELM-* and VCS-* work.');
+  console.log('  3. Audit RVTM traceability & stage gates with: v-blueprint trace --dir . && v-blueprint gate --dir .\n');
+}
 
 export async function runInit(flags) {
   const targetDir = path.resolve(flags.dir || process.cwd());
@@ -39,6 +55,13 @@ export async function runInit(flags) {
     }
   }
 
+  // Detect before installing so adapter files never count toward the threshold.
+  let existing = { brownfield: false, sourceFilesCount: 0, detectedStack: [] };
+  try {
+    existing = detectBrownfield(targetDir);
+  } catch {
+    // Detection only tailors the next-step hints; it must never block the install.
+  }
   const result = installBlueprintWorkspace({
     targetDir,
     projectName,
@@ -48,7 +71,7 @@ export async function runInit(flags) {
   });
 
   if (flags.json) {
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify({ ...result, brownfield: existing.brownfield, detectedStack: existing.detectedStack }, null, 2));
     return 0;
   }
 
@@ -57,9 +80,10 @@ export async function runInit(flags) {
   console.log(`  Tailoring: ${tailoring}`);
   console.log(`  Adapters:  ${result.tools.join(', ') || 'none'} (${result.adaptersCount} files)`);
   console.log(`  Skills:    ${result.skillsCount} INCOSE V-Model skills installed`);
-  console.log('\nNext steps:');
-  console.log('  1. Open your AI coding assistant and run /v-concept to frame the idea & boundary.');
-  console.log('  2. Check requirements quality anytime with: v-blueprint lint --dir .');
-  console.log('  3. Audit RVTM traceability & stage gates with: v-blueprint trace --dir . && v-blueprint gate --dir .\n');
+  if (existing.brownfield) {
+    printBrownfieldNextSteps(existing);
+  } else {
+    printGreenfieldNextSteps();
+  }
   return 0;
 }
