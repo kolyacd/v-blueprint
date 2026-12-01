@@ -63,6 +63,21 @@ It generates `.vblueprint/08-governance/reverse-gap-report.md` detailing:
 3. **Blind Spots & Monolith Hotspots**: untested subsystems and non-atomic files (`> 300 LOC`).
 4. **Remediation Path (`/v-gap`)**: exact `SYS-*`, `ELM-*`, and `VCS-*` steps to close the gap safely.
 
+### Adopting an existing Laravel + Inertia app
+
+Run both commands from the app root. `init` detects an existing codebase (10 or more non-test source files) and prints brownfield next steps instead of the greenfield `/v-concept` path; with `--json` it also reports `brownfield` and `detectedStack`.
+
+```bash
+npx github:kolyacd/v-blueprint init --tools claude --yes
+npx github:kolyacd/v-blueprint adopt --dir . --intent "<original purpose>" --write
+```
+
+Then run `/v-adopt` and `/v-gap` in your AI assistant.
+
+- **Detected stack**: Laravel, Inertia, Livewire, Pest or PHPUnit from `composer.json` (`require` and `require-dev`); React, Inertia React/Vue and Tailwind CSS from `package.json`.
+- **Ignored**: `bootstrap/cache`, `bootstrap/ssr`, `storage`, `public/build`, `public/hot` and `vendor` in Composer projects, plus root-anchored entries in the root `.gitignore` (for example Wayfinder output such as `/resources/js/actions`). Bare names such as `lib/`, globs and negations are skipped so tracked source is never hidden.
+- **Tests**: `*Test.php` files and anything under a top-level `tests/`, `test/`, `spec/` or `__tests__/` folder are tests, never subsystems. A test is attributed to a subsystem when its class stem matches a source file (`FooControllerTest.php` covers `FooController.php`) or a folder in its path names the subsystem (`tests/Unit/Services/*` covers `app/Services`; `Api`, `Controllers`, `Requests` and `Middleware` map to `app/Http`). Unmatched tests still count in the global total.
+
 ## Core Workflow Skills (13)
 
 | Phase | Slash Command | Process / Artifact | Gate / Question Answered |

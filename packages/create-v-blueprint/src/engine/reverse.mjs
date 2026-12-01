@@ -76,32 +76,82 @@ const STOPWORDS = new Set([
   'software',
 ]);
 
+// Root-relative paths that are framework output or caches, only skipped in
+// Composer projects so a plain `storage/` folder elsewhere is never hidden.
+const PHP_GENERATED_PATHS = ['bootstrap/cache', 'bootstrap/ssr', 'storage', 'public/build', 'public/hot', 'vendor'];
+
+const TEST_ROOT_DIRS = new Set(['tests', 'test', 'spec', '__tests__']);
+
+export const BROWNFIELD_MIN_SOURCE_FILES = 10;
+
 function isTestFile(relPath) {
   const normalized = relPath.replace(/\\/g, '/').toLowerCase();
   const base = path.basename(normalized);
   return (
+    TEST_ROOT_DIRS.has(normalized.split('/')[0]) ||
     normalized.includes('/test/') ||
     normalized.includes('/tests/') ||
     normalized.includes('/__tests__/') ||
     base.includes('.test.') ||
     base.includes('.spec.') ||
     base.startsWith('test_') ||
-    base.endsWith('_test.go')
+    base.endsWith('_test.go') ||
+    // Case-sensitive on purpose: FooTest.php and APITest.php are tests, Contest.php and latest.php are not.
+    /[A-Za-z0-9]Test\.php$/.test(path.basename(relPath))
   );
 }
 
-function walkFiles(rootDir, currentDir = rootDir, acc = []) {
-  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+/**
+ * Minimal root .gitignore support. Only root-anchored entries are honored
+ * (`/resources/js/actions`, `public/build/`): they name one explicit path, the
+ * usual way generated code is excluded. Bare names such as `lib/` or `build`,
+ * negations and globs are skipped, because without real gitignore semantics
+ * they could hide tracked source in other layouts.
+ */
+function parseGitignore(projectDir) {
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(projectDir, '.gitignore'), 'utf8');
+  } catch {
+    return [];
+  }
+  const rules = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith('!') || /[*?[\]\\]/.test(line)) continue;
+    const pattern = line.replace(/^\//, '').replace(/\/$/, '');
+    const anchored = line.startsWith('/') || pattern.includes('/');
+    if (pattern && anchored) rules.push(pattern);
+  }
+  return rules;
+}
+
+function buildIgnore(projectDir) {
+  const gitignore = parseGitignore(projectDir);
+  const isComposer = fs.existsSync(path.join(projectDir, 'composer.json'));
+  return (relPath) => {
+    if (isComposer && PHP_GENERATED_PATHS.some((p) => relPath === p || relPath.startsWith(`${p}/`))) return true;
+    return gitignore.some((pattern) => relPath === pattern || relPath.startsWith(`${pattern}/`));
+  };
+}
+
+function walkFiles(rootDir, ignore = () => false, currentDir = rootDir, acc = []) {
+  let entries;
+  try {
+    entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  } catch {
+    // An unreadable directory must not abort init or adopt; it is skipped.
+    return acc;
+  }
   for (const entry of entries) {
     if (IGNORED_DIRS.has(entry.name)) continue;
     const fullPath = path.join(currentDir, entry.name);
+    const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+    if (ignore(relPath)) continue;
     if (entry.isDirectory()) {
-      walkFiles(rootDir, fullPath, acc);
+      walkFiles(rootDir, ignore, fullPath, acc);
     } else if (entry.isFile()) {
-      acc.push({
-        fullPath,
-        relPath: path.relative(rootDir, fullPath).replace(/\\/g, '/'),
-      });
+      acc.push({ fullPath, relPath });
     }
   }
   return acc;
@@ -148,6 +198,22 @@ function inferSubsystemKey(relPath) {
   return parts[0];
 }
 
+function detectComposerStack(projectDir) {
+  try {
+    const composer = JSON.parse(fs.readFileSync(path.join(projectDir, 'composer.json'), 'utf8'));
+    const deps = { ...composer.require, ...composer['require-dev'] };
+    const labels = [];
+    if (deps['laravel/framework']) labels.push('Laravel');
+    if (deps['inertiajs/inertia-laravel']) labels.push('Inertia');
+    if (deps['livewire/livewire']) labels.push('Livewire');
+    if (deps['pestphp/pest']) labels.push('Pest');
+    else if (deps['phpunit/phpunit']) labels.push('PHPUnit');
+    return labels;
+  } catch {
+    return [];
+  }
+}
+
 function detectStack(projectDir, allRelPaths) {
   const relSet = new Set(allRelPaths);
   const stack = [];
@@ -162,6 +228,9 @@ function detectStack(projectDir, allRelPaths) {
       const deps = { ...pkg.dependencies, ...pkg.devDependencies };
       dependencies.push(...Object.keys(deps));
       if (deps.react) stack.push('React');
+      if (deps['@inertiajs/react']) stack.push('Inertia React');
+      if (deps['@inertiajs/vue3'] || deps['@inertiajs/vue2']) stack.push('Inertia Vue');
+      if (deps.tailwindcss) stack.push('Tailwind CSS');
       if (deps.next) stack.push('Next.js');
       if (deps.vite) stack.push('Vite');
       if (deps.express || deps.fastify || deps.hono) stack.push('HTTP API');
@@ -171,7 +240,10 @@ function detectStack(projectDir, allRelPaths) {
       // Ignore malformed package.json
     }
   }
-  if (relSet.has('composer.json')) stack.push('PHP / Composer');
+  if (relSet.has('composer.json')) {
+    stack.push('PHP / Composer');
+    stack.push(...detectComposerStack(projectDir));
+  }
   if (relSet.has('pyproject.toml') || relSet.has('requirements.txt')) stack.push('Python');
   if (relSet.has('go.mod')) stack.push('Go');
   if (relSet.has('Cargo.toml')) stack.push('Rust');
@@ -191,6 +263,38 @@ function detectStack(projectDir, allRelPaths) {
     readmeTitle,
     readmeBody,
   };
+}
+
+const TEST_LAYER_DIRS = new Set(['feature', 'unit', 'integration', 'e2e', 'browser', 'functional']);
+
+// Laravel test folders named after a concern that lives under app/Http.
+const TEST_SEGMENT_ALIASES = { api: 'http', controllers: 'http', requests: 'http', middleware: 'http' };
+
+function testStem(relPath) {
+  return path
+    .basename(relPath, path.extname(relPath))
+    .replace(/\.(test|spec)$/i, '')
+    .replace(/^test_|_test$/i, '')
+    .replace(/Test$/, '')
+    .toLowerCase();
+}
+
+/**
+ * Deterministic test attribution, any one rule is enough:
+ * 1. the test shares the subsystem's top-level folder (colocated tests);
+ * 2. the test stem equals a source basename (FooControllerTest.php covers FooController.php);
+ * 3. a folder in the test path names the subsystem (tests/Unit/Services/* covers app/Services),
+ *    with a small alias map for Laravel (tests/Feature/Api/* covers app/Http).
+ * A test matching nothing still counts in the global test total.
+ */
+function testCoversBucket(tf, bucket) {
+  const sharesFolder = tf.subsystem === bucket.key || tf.relPath.startsWith(`${bucket.key.split('/')[0]}/`);
+  const stem = testStem(tf.relPath);
+  const matchesName = bucket.files.some((cf) => path.basename(cf.relPath, cf.ext).toLowerCase() === stem);
+  const bucketName = bucket.key.split('/').pop().toLowerCase();
+  const folders = tf.relPath.toLowerCase().split('/').slice(1, -1).filter((d) => !TEST_LAYER_DIRS.has(d));
+  const matchesFolder = folders.some((d) => (TEST_SEGMENT_ALIASES[d] || d) === bucketName);
+  return sharesFolder || matchesName || matchesFolder;
 }
 
 function scanInterfaces(sourceFiles) {
@@ -271,6 +375,22 @@ function extractKeywords(clause) {
 }
 
 /**
+ * Cheap brownfield check used by `init`: counts non-test source files with the
+ * same ignore rules as `adopt`, without reading file contents.
+ */
+export function detectBrownfield(targetDir = process.cwd()) {
+  const projectDir = path.resolve(targetDir);
+  if (!fs.existsSync(projectDir)) return { brownfield: false, sourceFilesCount: 0, detectedStack: [] };
+  const allFiles = walkFiles(projectDir, buildIgnore(projectDir));
+  const sourceFilesCount = allFiles.filter(
+    (f) => SOURCE_EXTENSIONS.has(path.extname(f.relPath).toLowerCase()) && !isTestFile(f.relPath),
+  ).length;
+  const brownfield = sourceFilesCount >= BROWNFIELD_MIN_SOURCE_FILES;
+  const detectedStack = brownfield ? detectStack(projectDir, allFiles.map((f) => f.relPath)).stack : [];
+  return { brownfield, sourceFilesCount, detectedStack };
+}
+
+/**
  * Reverse-engineer a legacy or existing repository bottom-up along the Reverse-V:
  * Code Reality -> Atomic Modules -> Subsystems (ARC-*) & Interfaces (IFC-*) ->
  * Capabilities Today -> Gap vs. Original Intent & Remediation Path.
@@ -284,7 +404,7 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
     throw new Error(`Target directory does not exist: ${projectDir}`);
   }
 
-  const allFiles = walkFiles(projectDir);
+  const allFiles = walkFiles(projectDir, buildIgnore(projectDir));
   const allRelPaths = allFiles.map((f) => f.relPath);
   const stackInfo = detectStack(projectDir, allRelPaths);
 
@@ -337,13 +457,8 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
   }
 
   for (const tf of testFiles) {
-    const baseName = path.basename(tf.relPath).replace(/\.(test|spec)\.[^.]+$/i, '').toLowerCase();
     for (const bucket of subsystemMap.values()) {
-      const sharesFolder = tf.subsystem === bucket.key || tf.relPath.startsWith(`${bucket.key.split('/')[0]}/`);
-      const matchesName = bucket.files.some((cf) => path.basename(cf.relPath, cf.ext).toLowerCase() === baseName);
-      if (sharesFolder || matchesName) {
-        bucket.testsCount += 1;
-      }
+      if (testCoversBucket(tf, bucket)) bucket.testsCount += 1;
     }
   }
 
@@ -404,8 +519,13 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
   }
 
   const governanceGaps = [];
-  if (!allRelPaths.some((p) => p.startsWith('.vblueprint/'))) {
+  // Checked on disk: the walker skips .vblueprint/, so allRelPaths never contains it.
+  const blueprintDir = path.join(projectDir, '.vblueprint');
+  const hasAsBuiltBaseline = fs.existsSync(path.join(blueprintDir, '08-governance', 'reverse-gap-report.md'));
+  if (!fs.existsSync(blueprintDir)) {
     governanceGaps.push('No .vblueprint/ INCOSE requirements or RVTM baseline exists yet.');
+  } else if (!hasAsBuiltBaseline) {
+    governanceGaps.push('.vblueprint/ is scaffolded but holds no as-built baseline yet.');
   }
   if (testFiles.length === 0) {
     governanceGaps.push('Zero automated test files detected; verification relies completely on manual checks.');
@@ -432,7 +552,7 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
 
   // Build executable remediation plan
   const remediationPlan = [];
-  if (!allRelPaths.some((p) => p.startsWith('.vblueprint/'))) {
+  if (!hasAsBuiltBaseline) {
     remediationPlan.push('Run `v-blueprint adopt --dir . --write` to persist As-Built subsystems (`ARC-*`) and interfaces (`IFC-*`).');
   }
   for (const missing of missingFromIntent) {
