@@ -424,10 +424,12 @@ statement: "When a valid IncidentPayload arrives, the IntakeAPI shall return HTT
           es: [
             'Muchas aplicaciones en producción nacieron sin requisitos formales o derivaron de la idea original tras años de parches. En lugar de reescribir desde cero, `v-blueprint adopt` recorre la V de abajo hacia arriba: inspecciona código fuente, rutas HTTP, llamadas externas, persistencia y tests reales.',
             'Con esa cartografía as-built (`ARC-*` e `IFC-*`), compara automáticamente las capacidades probadas frente al propósito original (`--intent`) o el `README.md`, identificando objetivos faltantes, módulos sin tests (`[UNTESTED]`) y archivos monolíticos mayores de 300 líneas que conviene atomizar.',
+            'El escaneo omite dependencias y carpetas de herramientas (`node_modules`, `.venv`, cualquier carpeta con `pyvenv.cfg`, las del `.gitignore` raíz), archivos generados y archivos de más de 1 MB, y el informe lo detalla en **Excluded from analysis**. Ajusta el límite con `--exclude "a,b"` o usa `--include-ignored`. Las coincidencias de intención se etiquetan `[KEYWORD EVIDENCE]` (heurística, no prueba). Si ya existe un `.vblueprint/`, el informe añade sus conteos y los ítems `[FAILED VERIFICATION]`, `[UNVERIFIED]` y `[UNVALIDATED]`; los `ARC-00N` por carpeta son provisionales.',
           ],
           en: [
             'Production apps often evolved without formal requirements or drifted away from their original mission after years of quick patches. Instead of rewriting from scratch, `v-blueprint adopt` walks the V bottom-up: inspecting real source files, HTTP routes, external calls, persistence boundaries, and automated tests.',
             'Comparing this as-built `ARC-*` / `IFC-*` reality against your `--intent` statement (or `README.md`), it flags missing mission features, untested blind spots, and non-atomic files above 300 lines ready for modular extraction.',
+            'The scan skips dependency and tool folders (`node_modules`, `.venv`, any folder with a `pyvenv.cfg`, folders in the root `.gitignore`), generated files and files over 1 MB, and the report lists them under **Excluded from analysis**. Adjust the boundary with `--exclude "a,b"` or use `--include-ignored`. Intent matches are tagged `[KEYWORD EVIDENCE]` (a heuristic, not proof). When a `.vblueprint/` already exists, the report adds its counts plus `[FAILED VERIFICATION]`, `[UNVERIFIED]` and `[UNVALIDATED]` items; folder-based `ARC-00N` buckets are provisional.',
           ],
         },
         code: {

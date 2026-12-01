@@ -50,6 +50,8 @@ Commands:
 Options:
   --dir <path>         Target repository root (defaults to current directory)
   --intent "<text>"    Original app purpose to compare against as-built legacy code (adopt)
+  --exclude <dirs>     Comma-separated directory names or relative paths to skip while scanning (adopt)
+  --include-ignored    Also scan directories skipped by built-in, .gitignore and virtualenv rules (adopt)
   --tools <list>       Comma-separated adapters: claude,antigravity,codex,copilot,opencode
   --tailoring <level>  Rigor profile: entry | standard | aerospace
   --stage <name>       Filter stage gate: SRR | PDR | CDR | SVR | ORR
