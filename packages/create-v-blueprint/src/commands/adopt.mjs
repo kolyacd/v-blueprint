@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { installBlueprintWorkspace } from '../adapters/installer.mjs';
-import { analyzeLegacyRepository, formatReverseGapMarkdown } from '../engine/reverse.mjs';
+import { analyzeLegacyRepository, formatReverseGapMarkdown, describeExclusions } from '../engine/reverse.mjs';
 
 function buildDraftPbs(report) {
   return [
@@ -48,7 +48,18 @@ function buildDraftInterfaces(report) {
 export function runAdopt(flags) {
   const targetDir = path.resolve(flags.dir || process.cwd());
   const intent = typeof flags.intent === 'string' ? flags.intent : '';
-  const report = analyzeLegacyRepository(targetDir, { intent });
+  const exclude =
+    typeof flags.exclude === 'string'
+      ? flags.exclude
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  const report = analyzeLegacyRepository(targetDir, {
+    intent,
+    exclude,
+    includeIgnored: Boolean(flags['include-ignored']),
+  });
 
   if (flags.write) {
     const blueprintDir = path.join(targetDir, '.vblueprint');
@@ -96,7 +107,8 @@ export function runAdopt(flags) {
   console.log(
     `  Architecture:    ${report.summary.subsystemsCount} ARC-* subsystems | ${report.summary.interfacesCount} IFC-* interfaces`,
   );
-  console.log(`  Alignment Score: ${report.summary.alignmentScore}/100 (intent source: ${report.intentSource})\n`);
+  console.log(`  Alignment Score: ${report.summary.alignmentScore}/100 (intent source: ${report.intentSource})`);
+  console.log(`  Excluded:        ${describeExclusions(report.excluded)}\n`);
 
   console.log('1. What It Does Today (As-Built Subsystems):');
   for (const s of report.subsystems.slice(0, 8)) {
@@ -106,9 +118,9 @@ export function runAdopt(flags) {
   }
 
   if (report.matchedCapabilities.length > 0) {
-    console.log('\n2. Original Intent Goals Evidenced in Code:');
+    console.log('\n2. Original Intent Goals With Keyword Evidence (heuristic, not proof):');
     for (const m of report.matchedCapabilities) {
-      console.log(`   ✓ ${m.clause} [${m.matchedKeywords.join(', ')}]`);
+      console.log(`   ✓ [KEYWORD EVIDENCE] ${m.clause} (${m.confidencePct}%: ${m.matchedKeywords.join(', ')})`);
     }
   }
 
@@ -135,8 +147,24 @@ export function runAdopt(flags) {
     }
   }
 
+  const b = report.baseline;
+  if (b.exists && b.counts) {
+    const c = b.counts;
+    console.log('\n4. Existing .vblueprint Baseline (as-built ARC buckets above are provisional, not these IDs):');
+    console.log(`   ${c.STK} STK | ${c.SYS} SYS | ${c.ARC} ARC | ${c.IFC} IFC | ${c.ELM} ELM | ${c.VCS} VCS | ${c.VAL} VAL`);
+    for (const f of b.failedVerification) {
+      // Terminal view keeps one line per item; the Markdown report carries the full evidence.
+      const evidence = f.evidence && f.evidence.length > 120 ? `${f.evidence.slice(0, 117)}...` : f.evidence;
+      console.log(`   ✗ [FAILED VERIFICATION] ${f.requirement} (${f.vcs}${evidence ? `: ${evidence}` : ''})`);
+    }
+    for (const id of b.unverified) console.log(`   ! [UNVERIFIED]          ${id}`);
+    for (const id of b.unvalidated) console.log(`   ! [UNVALIDATED]         ${id}`);
+  } else if (b.exists) {
+    console.log(`\n4. Existing .vblueprint found but not loadable: ${b.error}`);
+  }
+
   if (report.remediationPlan.length > 0) {
-    console.log('\n4. Recommended Reverse-V Remediation Steps:');
+    console.log(`\n${b.exists ? 5 : 4}. Recommended Reverse-V Remediation Steps:`);
     report.remediationPlan.slice(0, 6).forEach((step, idx) => {
       console.log(`   ${idx + 1}. ${step}`);
     });
