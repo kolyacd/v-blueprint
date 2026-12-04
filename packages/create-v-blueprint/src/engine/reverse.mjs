@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadWorkspace } from './parser.mjs';
 import { buildTraceabilityReport } from './traceability.mjs';
+import { isUntouchedTemplate } from './templates.mjs';
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const GENERATED_HEADER_LINES = 5;
@@ -146,23 +148,25 @@ function hasGeneratedHeader(content) {
 }
 
 /**
- * Parse the root .gitignore into simple directory rules. Deterministic and intentionally small:
- * - blank lines, comments and patterns with wildcards are ignored;
- *   the only wildcard form accepted is a trailing `/*` (treated as the directory itself)
+ * Parse one directory's .gitignore into simple rules. Deterministic and intentionally small:
+ * - blank lines, comments and patterns with wildcards are ignored; the only wildcard forms
+ *   accepted are a trailing `/*` (treated as the directory itself) and a lone `*` or `/*`
+ *   (everything in this directory except re-included names)
  * - negations (`!x`) prevent pruning the named directory or its leading segment
  * - `name`, `name/` match a directory called `name` at any depth
- * - `/name`, `a/b`, `a/b/` match that exact path relative to the repository root
- * Files are never matched; only directory names/paths are used to prune the walk.
+ * - `/name`, `a/b`, `a/b/` match that exact path relative to the .gitignore's directory
+ * When in doubt a rule is dropped: scanning too much is visible in the report, hiding source is not.
  */
-function parseGitignore(projectDir) {
+function parseGitignore(dir) {
   const names = new Set();
   const anchored = new Set();
   const negatedPrefixes = new Set();
+  let ignoresAll = false;
   let raw = '';
   try {
-    raw = fs.readFileSync(path.join(projectDir, '.gitignore'), 'utf8');
+    raw = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
   } catch {
-    return { names, anchored };
+    return null;
   }
   for (const lineRaw of raw.split(/\r?\n/)) {
     let line = lineRaw.trim();
@@ -173,6 +177,10 @@ function parseGitignore(projectDir) {
         negatedPrefixes.add(neg);
         negatedPrefixes.add(neg.split('/')[0]);
       }
+      continue;
+    }
+    if (line === '*' || line === '/*') {
+      ignoresAll = true;
       continue;
     }
     if (line.endsWith('/*')) line = line.slice(0, -2);
@@ -186,7 +194,43 @@ function parseGitignore(projectDir) {
     names.delete(prefix);
     anchored.delete(prefix);
   }
-  return { names, anchored };
+  // `*` with a wildcard re-include (`!*.go`, `!*/`) is an allowlist these rules cannot evaluate.
+  if ([...negatedPrefixes].some((prefix) => /[*?[\]\\]/.test(prefix))) ignoresAll = false;
+  return { names, anchored, negated: negatedPrefixes, ignoresAll };
+}
+
+/** Tracked files and their parent directories: git never ignores what is already in its index. */
+function gitTrackedPaths(rootDir) {
+  const tracked = new Set();
+  let output = '';
+  try {
+    output = execFileSync('git', ['ls-files', '-z'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    // Not a git work tree, or git is not installed: the .gitignore rules decide alone.
+    return tracked;
+  }
+  for (const file of output.split('\0')) {
+    for (let p = file; p && !tracked.has(p); p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) tracked.add(p);
+  }
+  return tracked;
+}
+
+/** Evaluate the .gitignore files that apply to an entry; the one closest to it wins, as in git. */
+function isGitignored(scopes, tracked, rel, name, isDirectory) {
+  if (tracked.has(rel)) return false;
+  for (let i = scopes.length - 1; i >= 0; i -= 1) {
+    const { base, rules } = scopes[i];
+    const local = base ? rel.slice(base.length + 1) : rel;
+    if (rules.negated.has(local) || rules.negated.has(name)) return false;
+    if (rules.anchored.has(local) || (isDirectory && rules.names.has(name))) return true;
+    if (rules.ignoresAll && local === name) return true;
+  }
+  return false;
 }
 
 function normalizeExclude(list) {
@@ -198,7 +242,7 @@ function normalizeExclude(list) {
 }
 
 function walkFiles(rootDir, options = {}) {
-  const gitignore = options.includeIgnored ? { names: new Set(), anchored: new Set() } : parseGitignore(rootDir);
+  const tracked = options.includeIgnored ? new Set() : gitTrackedPaths(rootDir);
   const exclude = normalizeExclude(options.exclude);
   const isComposer = fs.existsSync(path.join(rootDir, 'composer.json'));
   const isPhpGeneratedPath = (rel) =>
@@ -206,7 +250,7 @@ function walkFiles(rootDir, options = {}) {
   const skippedDirs = [];
   const files = [];
 
-  const visit = (currentDir) => {
+  const visit = (currentDir, parentScopes) => {
     let entries;
     try {
       entries = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -215,6 +259,17 @@ function walkFiles(rootDir, options = {}) {
       return;
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const dirRel = path.relative(rootDir, currentDir).replace(/\\/g, '/');
+    const rules = options.includeIgnored ? null : parseGitignore(currentDir);
+    const scopes = rules ? [...parentScopes, { base: dirRel, rules }] : parentScopes;
+    if (
+      dirRel &&
+      rules?.ignoresAll &&
+      entries.every((e) => e.name === '.gitignore' || isGitignored(scopes, tracked, `${dirRel}/${e.name}`, e.name, e.isDirectory()))
+    ) {
+      skippedDirs.push({ path: `${dirRel}/`, reason: 'gitignore' });
+      return;
+    }
     for (const entry of entries) {
       const fullPath = path.join(currentDir, entry.name);
       // Dirent.isDirectory()/isFile() are false for symlinks, so links are never followed.
@@ -227,16 +282,16 @@ function walkFiles(rootDir, options = {}) {
           if (IGNORED_DIRS.has(entry.name) || entry.name.endsWith('.egg-info') || isPhpGeneratedPath(rel)) {
             reason = 'builtin';
           } else if (fs.existsSync(path.join(fullPath, 'pyvenv.cfg'))) reason = 'virtualenv';
-          else if (gitignore.names.has(entry.name) || gitignore.anchored.has(rel)) reason = 'gitignore';
+          else if (isGitignored(scopes, tracked, rel, entry.name, true)) reason = 'gitignore';
         }
         if (reason) {
           skippedDirs.push({ path: `${rel}/`, reason });
           continue;
         }
-        visit(fullPath);
+        visit(fullPath, scopes);
       } else if (entry.isFile()) {
         const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
-        if (!options.includeIgnored && (isPhpGeneratedPath(rel) || gitignore.anchored.has(rel))) continue;
+        if (!options.includeIgnored && (isPhpGeneratedPath(rel) || isGitignored(scopes, tracked, rel, entry.name, false))) continue;
         files.push({
           fullPath,
           relPath: rel,
@@ -245,7 +300,7 @@ function walkFiles(rootDir, options = {}) {
     }
   };
 
-  visit(rootDir);
+  visit(rootDir, []);
   return { files, skippedDirs };
 }
 
@@ -486,6 +541,10 @@ function scanInterfaces(sourceFiles) {
   return interfaces.slice(0, 40);
 }
 
+// Subsystems a Laravel HTTP test runs without importing them: the request goes through the
+// router and controllers, and booting the app loads its config, bootstrap file and providers.
+const LARAVEL_REQUEST_SUBSYSTEMS = ['routes', 'app/Http', 'app/Providers', 'bootstrap', 'config'];
+
 // `$this->get()` (PHPUnit), bare `get()` (Pest functional API), `actingAs()` and browser `visit()`.
 const HTTP_TEST_CALL = /\$this->(?:get|post|put|patch|delete)(?:Json)?\s*\(|^\s*(?:get|post|put|patch|delete)(?:Json)?\s*\(|\bactingAs\s*\(|\bvisit\s*\(/m;
 
@@ -654,6 +713,29 @@ function bucketReferenceMatcher(bucket) {
   };
 }
 
+/** Split off the sample artifacts `init` installs, which describe no real project. */
+function withoutUntouchedTemplates(workspace) {
+  const placeholders = [];
+  const isReal = (artifact) => {
+    if (!isUntouchedTemplate(workspace, artifact.filePath)) return true;
+    placeholders.push(path.relative(workspace.blueprintDir, artifact.filePath).replace(/\\/g, '/'));
+    return false;
+  };
+  const real = { ...workspace };
+  for (const key of ['needs', 'requirements', 'atomicElements', 'verifications', 'validations']) {
+    real[key] = workspace[key].filter(isReal);
+  }
+  if (workspace.pbsArchitecture && !isReal(workspace.pbsArchitecture)) {
+    real.pbsArchitecture = null;
+    real.arcIds = [];
+  }
+  if (workspace.interfacesN2 && !isReal(workspace.interfacesN2)) {
+    real.interfacesN2 = null;
+    real.ifcIds = [];
+  }
+  return { workspace: real, placeholders };
+}
+
 function summarizeBaseline(projectDir) {
   const blueprintDir = path.join(projectDir, '.vblueprint');
   let isDir = false;
@@ -665,8 +747,9 @@ function summarizeBaseline(projectDir) {
   if (!isDir) return { exists: false };
 
   let workspace;
+  let placeholders;
   try {
-    workspace = loadWorkspace(projectDir);
+    ({ workspace, placeholders } = withoutUntouchedTemplates(loadWorkspace(projectDir)));
   } catch (err) {
     return { exists: true, error: err instanceof Error ? err.message : String(err) };
   }
@@ -719,6 +802,7 @@ function summarizeBaseline(projectDir) {
       VCS: workspace.verifications.length,
       VAL: workspace.validations.length,
     },
+    placeholders,
     arcs,
     failedVerification,
     unverified: trace.unverifiedRequirements.filter((id) => !failedIds.has(id)),
@@ -848,9 +932,7 @@ export function analyzeLegacyRepository(targetDir = process.cwd(), options = {})
     const refs = extractReferences(tf);
     const phpCovered = tf.ext === '.php' ? phpCoveredSubsystems(tf, codeFilesByPath) : new Set();
     if (tf.ext === '.php' && HTTP_TEST_CALL.test(tf.content)) {
-      // Laravel feature tests drive controllers through the router without importing them.
-      phpCovered.add('routes');
-      phpCovered.add('app/Http');
+      for (const key of LARAVEL_REQUEST_SUBSYSTEMS) phpCovered.add(key);
     }
     const testFolders = tf.relPath
       .toLowerCase()
@@ -1058,21 +1140,36 @@ function formatBaselineSection(report, n) {
   out.push(
     `- **Baseline artifacts**: ${c.STK} STK, ${c.SYS} SYS, ${c.ARC} ARC, ${c.IFC} IFC, ${c.ELM} ELM, ${c.VCS} VCS, ${c.VAL} VAL`,
     `- **Baseline ARC IDs**: ${b.arcs.length > 0 ? b.arcs.map((a) => (a.name ? `${a.id} (${a.name})` : a.id)).join(', ') : 'none'}`,
+    ...(b.placeholders.length > 0
+      ? [`- **Not counted**: ${b.placeholders.length} untouched template file(s) installed by \`init\`: ${b.placeholders.join(', ')}`]
+      : []),
     '- **Note**: the `ARC-00N` buckets in section 1 are provisional, inferred from folders; they are NOT the `ARC-*` IDs of this baseline.',
     '',
-    ...(b.failedVerification.length > 0
-      ? b.failedVerification.map(
-          (f) => `- [FAILED VERIFICATION] ${f.requirement} (${f.vcs}${f.evidence ? `: ${f.evidence}` : ''})`,
-        )
-      : ['- No requirement has a failed verification sheet.']),
-    ...(b.unverified.length > 0
-      ? b.unverified.map((id) => `- [UNVERIFIED] ${id} (VCS pending or missing)`)
-      : ['- Every requirement has a passed verification sheet.']),
-    ...(b.unvalidated.length > 0
-      ? b.unvalidated.map((id) => `- [UNVALIDATED] ${id} (no passed VAL-*)`)
-      : ['- Every stakeholder need has a passed validation.']),
-    '',
   );
+  if (c.SYS === 0) {
+    out.push('- No system requirements (`SYS-*`) written yet.');
+  } else {
+    out.push(
+      ...(b.failedVerification.length > 0
+        ? b.failedVerification.map(
+            (f) => `- [FAILED VERIFICATION] ${f.requirement} (${f.vcs}${f.evidence ? `: ${f.evidence}` : ''})`,
+          )
+        : ['- No requirement has a failed verification sheet.']),
+      ...(b.unverified.length > 0
+        ? b.unverified.map((id) => `- [UNVERIFIED] ${id} (VCS pending or missing)`)
+        : ['- Every requirement has a passed verification sheet.']),
+    );
+  }
+  if (c.STK === 0) {
+    out.push('- No stakeholder needs (`STK-*`) written yet.');
+  } else {
+    out.push(
+      ...(b.unvalidated.length > 0
+        ? b.unvalidated.map((id) => `- [UNVALIDATED] ${id} (no passed VAL-*)`)
+        : ['- Every stakeholder need has a passed validation.']),
+    );
+  }
+  out.push('');
   return out;
 }
 
