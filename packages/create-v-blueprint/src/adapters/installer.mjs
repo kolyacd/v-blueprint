@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderTemplate, TEMPLATES_DIR } from '../engine/templates.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
@@ -16,19 +17,16 @@ function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
 }
 
-function copyTree(srcDir, destDir, { overwrite = false, replacements = {}, managedFiles = [] } = {}) {
+function copyTree(srcDir, destDir, { overwrite = false, values, managedFiles = [] }) {
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
   for (const entry of entries) {
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
       ensureDir(destPath);
-      copyTree(srcPath, destPath, { overwrite, replacements, managedFiles });
+      copyTree(srcPath, destPath, { overwrite, values, managedFiles });
     } else if (entry.isFile()) {
-      let content = fs.readFileSync(srcPath, 'utf8');
-      for (const [key, value] of Object.entries(replacements)) {
-        content = content.replaceAll(key, value);
-      }
+      const content = renderTemplate(fs.readFileSync(srcPath, 'utf8'), values);
       if (!fs.existsSync(destPath) || overwrite) {
         ensureDir(path.dirname(destPath));
         fs.writeFileSync(destPath, content, 'utf8');
@@ -77,19 +75,15 @@ export function installBlueprintWorkspace({
   const absTarget = path.resolve(targetDir);
   const resolvedName = projectName || path.basename(absTarget);
   const blueprintDir = path.join(absTarget, '.vblueprint');
-  const templatesDir = path.join(PACKAGE_ROOT, 'templates');
   const skillsDir = path.join(PACKAGE_ROOT, 'skills');
 
   const validTools = tools.filter((t) => SUPPORTED_TOOLS.includes(t));
   const managedFiles = [];
 
   ensureDir(blueprintDir);
-  copyTree(templatesDir, blueprintDir, {
+  copyTree(TEMPLATES_DIR, blueprintDir, {
     overwrite: force,
-    replacements: {
-      '__PROJECT_NAME__': resolvedName,
-      '__TAILORING__': tailoring,
-    },
+    values: { projectName: resolvedName, tailoring },
     managedFiles,
   });
 

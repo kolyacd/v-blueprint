@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { installBlueprintWorkspace } from '../adapters/installer.mjs';
+import { loadWorkspace } from '../engine/parser.mjs';
+import { isUntouchedTemplate } from '../engine/templates.mjs';
 import { analyzeLegacyRepository, formatReverseGapMarkdown, describeExclusions } from '../engine/reverse.mjs';
 
 function buildDraftPbs(report) {
@@ -85,10 +87,18 @@ export function runAdopt(flags) {
     fs.mkdirSync(archDir, { recursive: true });
     const pbsPath = path.join(archDir, 'pbs-architecture.md');
     const n2Path = path.join(archDir, 'interfaces-n2.md');
-    if (!fs.existsSync(pbsPath) || flags.force) {
+    let workspace = null;
+    try {
+      workspace = loadWorkspace(targetDir);
+    } catch {
+      // Without a readable workspace every existing file is treated as hand-written.
+    }
+    const canWrite = (file) =>
+      !fs.existsSync(file) || flags.force || (workspace !== null && isUntouchedTemplate(workspace, file));
+    if (canWrite(pbsPath)) {
       fs.writeFileSync(pbsPath, buildDraftPbs(report), 'utf8');
     }
-    if (!fs.existsSync(n2Path) || flags.force) {
+    if (canWrite(n2Path)) {
       fs.writeFileSync(n2Path, buildDraftInterfaces(report), 'utf8');
     }
   }
@@ -152,6 +162,9 @@ export function runAdopt(flags) {
     const c = b.counts;
     console.log('\n4. Existing .vblueprint Baseline (as-built ARC buckets above are provisional, not these IDs):');
     console.log(`   ${c.STK} STK | ${c.SYS} SYS | ${c.ARC} ARC | ${c.IFC} IFC | ${c.ELM} ELM | ${c.VCS} VCS | ${c.VAL} VAL`);
+    if (b.placeholders.length > 0) {
+      console.log(`   (${b.placeholders.length} untouched template file(s) not counted)`);
+    }
     for (const f of b.failedVerification) {
       // Terminal view keeps one line per item; the Markdown report carries the full evidence.
       const evidence = f.evidence && f.evidence.length > 120 ? `${f.evidence.slice(0, 117)}...` : f.evidence;
