@@ -155,6 +155,20 @@ test('an edited template counts as a real artifact', () => {
   });
 });
 
+test('templates stay untouched when init runs again under another project name', () => {
+  withTmp((root) => {
+    write(root, 'src/core/engine.js');
+    installBlueprintWorkspace({ targetDir: root, projectName: 'Demo', tools: ['claude'], tailoring: 'entry' });
+    const first = analyzeLegacyRepository(root).baseline;
+    installBlueprintWorkspace({ targetDir: root, projectName: 'demo', tools: ['claude'], tailoring: 'standard' });
+    const second = analyzeLegacyRepository(root).baseline;
+
+    assert.equal(first.placeholders.length, 7);
+    assert.deepEqual(second.placeholders, first.placeholders);
+    assert.ok(Object.values(second.counts).every((count) => count === 0));
+  });
+});
+
 test('templates checked out with CRLF line endings are still untouched', () => {
   withTmp((root) => {
     write(root, 'src/core/engine.js');

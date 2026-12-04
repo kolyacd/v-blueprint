@@ -24,12 +24,16 @@ export function renderTemplate(content, { projectName, tailoring }) {
 export function isUntouchedTemplate({ blueprintDir, config, manifest }, filePath) {
   const templatePath = path.join(TEMPLATES_DIR, path.relative(blueprintDir, filePath));
   if (!fs.existsSync(templatePath) || !fs.existsSync(filePath)) return false;
-  // The manifest records the name used at install time; config.json may be edited later.
-  const installed = manifest || config || {};
   const normalize = (text) => text.replace(/\r\n/g, '\n');
-  const expected = renderTemplate(fs.readFileSync(templatePath, 'utf8'), {
-    projectName: String(installed.project ?? ''),
-    tailoring: String(installed.tailoring ?? ''),
+  const template = fs.readFileSync(templatePath, 'utf8');
+  const installed = normalize(fs.readFileSync(filePath, 'utf8'));
+  // Either record can drift from the text on disk: config.json may be edited, and
+  // running init again rewrites the manifest while keeping the existing files.
+  return [manifest, config].filter(Boolean).some((record) => {
+    const expected = renderTemplate(template, {
+      projectName: String(record.project ?? ''),
+      tailoring: String(record.tailoring ?? ''),
+    });
+    return installed === normalize(expected);
   });
-  return normalize(fs.readFileSync(filePath, 'utf8')) === normalize(expected);
 }
